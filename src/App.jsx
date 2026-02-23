@@ -42,7 +42,7 @@ const GROUP_COLORS = {
 };
 
 const MATCH_SCHEDULE = {
-  19: { matchNo:1,  date:"2026-02-28", dateLabel:"เสาร์ 28 ก.พ.", time:"13:00-14:00" },
+  19: { matchNo:1,  date:"2026-02-23", dateLabel:"เสาร์ 28 ก.พ.", time:"15:30-16:00" },
   12: { matchNo:2,  date:"2026-02-28", dateLabel:"เสาร์ 28 ก.พ.", time:"14:10-15:10" },
   18: { matchNo:3,  date:"2026-02-28", dateLabel:"เสาร์ 28 ก.พ.", time:"15:40-16:40" },
    3: { matchNo:4,  date:"2026-02-28", dateLabel:"เสาร์ 28 ก.พ.", time:"16:50-17:50" },
@@ -76,9 +76,50 @@ const MATCH_SCHEDULE = {
   301:{ matchNo:32, date:"2026-04-05", dateLabel:"อาทิตย์ 5 เม.ย.", time:"17:00-18:00" },
 };
 
-function enrichMatch(m) {
+// ─── เช็คว่าแมทช์กำลังแข่งอยู่หรือเปล่า (ตามตาราง + delay) ──────────────
+function getMatchTimeWindow(matchId, delayMinutes = 0) {
+  const s = MATCH_SCHEDULE[matchId];
+  if (!s) return null;
+  const [startStr, endStr] = s.time.split("-");
+  const start = new Date(`${s.date}T${startStr}:00+07:00`);
+  const end   = new Date(`${s.date}T${endStr}:00+07:00`);
+  // apply delay to both start and end
+  start.setMinutes(start.getMinutes() + delayMinutes);
+  end.setMinutes(end.getMinutes() + delayMinutes);
+  // give 30 min buffer after official end time
+  const endBuffer = new Date(end.getTime() + 30 * 60000);
+  return { start, end, endBuffer };
+}
+
+function isMatchLive(matchId, now, delayMinutes = 0) {
+  const w = getMatchTimeWindow(matchId, delayMinutes);
+  if (!w) return false;
+  return now >= w.start && now <= w.endBuffer;
+}
+
+// ─── แสดงเวลาที่ปรับ delay แล้ว ──────────────────────────────────────────────
+function getAdjustedTimeLabel(matchId, delayMinutes = 0) {
+  const s = MATCH_SCHEDULE[matchId];
+  if (!s || delayMinutes === 0) return s?.time || "";
+  const [startStr, endStr] = s.time.split("-");
+  const addMin = (timeStr, mins) => {
+    const [h, m] = timeStr.split(":").map(Number);
+    const total = h * 60 + m + mins;
+    return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+  };
+  return `${addMin(startStr, delayMinutes)}-${addMin(endStr, delayMinutes)}`;
+}
+
+function enrichMatch(m, delayMinutes = 0) {
   const s = MATCH_SCHEDULE[m.id] || {};
-  return { ...m, matchNo: s.matchNo || m.id, dateLabel: s.dateLabel || "", schedDate: s.date || "", schedTime: s.time || "" };
+  const adjustedTime = getAdjustedTimeLabel(m.id, delayMinutes);
+  return {
+    ...m,
+    matchNo: s.matchNo || m.id,
+    dateLabel: s.dateLabel || "",
+    schedDate: s.date || "",
+    schedTime: adjustedTime,
+  };
 }
 
 function computeStandings(teams, matches) {
@@ -120,6 +161,8 @@ function computeStandings(teams, matches) {
 
 function resolveKoMatches(koMatches, standings, groupMatches) {
   const allGroupDone = groupMatches.length > 0 && groupMatches.every(m => m.played);
+  // resolve ได้เลยถ้ามีข้อมูลอันดับ (ไม่ต้องรอครบทุกนัด)
+  const hasStandings = Object.keys(standings).length > 0;
   const getFromStandings = (code) => {
     const rank = parseInt(code[0]) - 1;
     const group = code[1];
@@ -137,7 +180,7 @@ function resolveKoMatches(koMatches, standings, groupMatches) {
   const resolved = [];
   for (const m of koMatches) {
     let rHome = m.home, rAway = m.away;
-    if (allGroupDone) {
+    if (hasStandings) {
       if (/^[1-4][A-D]$/.test(m.home)) rHome = getFromStandings(m.home);
       if (/^[1-4][A-D]$/.test(m.away)) rAway = getFromStandings(m.away);
       if (m.home.includes("-")) rHome = getKoWinnerOrLoser(m.home, resolved);
@@ -150,7 +193,16 @@ function resolveKoMatches(koMatches, standings, groupMatches) {
 
 // ─── Hooks ───────────────────────────────────────────────────────────────────
 
-function useNextMatch(matches) {
+function useNow(intervalMs = 30000) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), intervalMs);
+    return () => clearInterval(id);
+  }, [intervalMs]);
+  return now;
+}
+
+function useNextMatch(matches, delayMinutes = 0) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 1000);
@@ -164,21 +216,22 @@ function useNextMatch(matches) {
       .map((m) => {
         const s = MATCH_SCHEDULE[m.id];
         if (!s) return null;
-        const startStr = s.time.split("-")[0]; // "13:00"
+        const startStr = s.time.split("-")[0];
         const dt = new Date(`${s.date}T${startStr}:00+07:00`);
+        dt.setMinutes(dt.getMinutes() + delayMinutes);
         return { ...m, dt, sched: s };
       })
       .filter(Boolean)
       .sort((a, b) => a.dt - b.dt);
     return candidates[0] || null;
-  }, [matches]);
+  }, [matches, delayMinutes]);
 
   const diff = next ? Math.max(0, next.dt - now) : 0;
   const days    = Math.floor(diff / 86400000);
   const hours   = Math.floor((diff % 86400000) / 3600000);
   const minutes = Math.floor((diff % 3600000) / 60000);
   const seconds = Math.floor((diff % 60000) / 1000);
-  const isLive  = next ? now >= next.dt && now < new Date(next.dt.getTime() + 70 * 60000) : false;
+  const isLive  = next ? isMatchLive(next.id, now, delayMinutes) : false;
 
   return { next, days, hours, minutes, seconds, isLive, diff };
 }
@@ -273,18 +326,6 @@ function SkeletonStandings() {
   );
 }
 
-function SkeletonSchedule() {
-  return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-4 gap-2">
-        {[0,1,2,3].map(i => <SkeletonPulse key={i} className="h-14 rounded-xl" />)}
-      </div>
-      <SkeletonPulse className="h-8 rounded-full w-48" />
-      {[0,1,2,3,4,5].map(i => <SkeletonPulse key={i} className="h-24 rounded-2xl" />)}
-    </div>
-  );
-}
-
 // ─── Countdown ────────────────────────────────────────────────────────────────
 
 function FlipDigit({ value }) {
@@ -293,24 +334,22 @@ function FlipDigit({ value }) {
     <div className="relative w-9 h-9 flex items-center justify-center">
       <div className="absolute inset-0 bg-gray-800 border border-white/[0.07] rounded-lg shadow-inner" />
       <div className="absolute left-0 right-0 top-1/2 -translate-y-px h-px bg-black/50 z-10" />
-      <span
-        className="relative z-20 text-sm font-black font-mono text-white tabular-nums select-none"
-        style={{ textShadow: "0 0 14px rgba(249,115,22,0.5)" }}
-      >
+      <span className="relative z-20 text-sm font-black font-mono text-white tabular-nums select-none" style={{ textShadow: "0 0 14px rgba(249,115,22,0.5)" }}>
         {pad(value)}
       </span>
     </div>
   );
 }
 
-function NextMatchCountdown({ allMatches }) {
-  const { next, days, hours, minutes, seconds, isLive } = useNextMatch(allMatches);
+function NextMatchCountdown({ allMatches, delayMinutes }) {
+  const { next, days, hours, minutes, seconds, isLive } = useNextMatch(allMatches, delayMinutes);
   if (!next) return null;
 
   const home  = next.resolvedHome || next.home;
   const away  = next.resolvedAway || next.away;
   const gc    = next.group ? GROUP_COLORS[next.group] : null;
   const sched = MATCH_SCHEDULE[next.id] || {};
+  const displayTime = getAdjustedTimeLabel(next.id, delayMinutes);
 
   const units = [
     { label: "วัน",  value: days },
@@ -321,11 +360,8 @@ function NextMatchCountdown({ allMatches }) {
 
   return (
     <div className="relative overflow-hidden rounded-2xl border border-white/[0.06] bg-gray-950/80 shadow-2xl mt-4">
-      {/* ambient glow */}
       <div className="absolute -top-6 -left-6 w-32 h-32 bg-orange-600/15 blur-3xl rounded-full pointer-events-none" />
       <div className="absolute -bottom-6 -right-6 w-24 h-24 bg-purple-600/10 blur-3xl rounded-full pointer-events-none" />
-
-      {/* header bar */}
       <div className="flex items-center justify-between px-4 py-2 border-b border-white/[0.05] bg-black/30">
         <div className="flex items-center gap-2">
           <span className={`w-1.5 h-1.5 rounded-full ${isLive ? "bg-red-500 shadow-[0_0_8px_#ef4444]" : "bg-green-400 shadow-[0_0_6px_#4ade80]"} animate-pulse`} />
@@ -341,16 +377,11 @@ function NextMatchCountdown({ allMatches }) {
           <span className="text-[8px] font-mono text-gray-700">#{sched.matchNo}</span>
         </div>
       </div>
-
-      {/* content */}
       <div className="flex items-center justify-between gap-2 px-4 py-3">
-        {/* Home */}
         <div className="flex flex-col items-center gap-1.5 flex-1 min-w-0">
           <TeamAvatar name={home} size="md" />
           <span className="text-[9px] font-black text-gray-300 uppercase tracking-wide truncate max-w-[75px] text-center leading-tight">{home}</span>
         </div>
-
-        {/* Center countdown */}
         <div className="flex flex-col items-center shrink-0 gap-1">
           {isLive ? (
             <div className="flex flex-col items-center">
@@ -365,20 +396,16 @@ function NextMatchCountdown({ allMatches }) {
                     <FlipDigit value={value} />
                     <span className="text-[7px] text-gray-600 font-bold mt-0.5 uppercase">{label}</span>
                   </div>
-                  {i < units.length - 1 && (
-                    <span className="text-gray-700 font-black text-xs pb-4 leading-none">:</span>
-                  )}
+                  {i < units.length - 1 && <span className="text-gray-700 font-black text-xs pb-4 leading-none">:</span>}
                 </div>
               ))}
             </div>
           )}
           <div className="flex flex-col items-center mt-0.5">
-            <span className="text-[8px] text-gray-600 font-mono">{sched.time}</span>
+            <span className="text-[8px] text-gray-600 font-mono">{displayTime}</span>
             <span className="text-[8px] text-gray-500 font-bold">{sched.dateLabel}</span>
           </div>
         </div>
-
-        {/* Away */}
         <div className="flex flex-col items-center gap-1.5 flex-1 min-w-0">
           <TeamAvatar name={away} size="md" />
           <span className="text-[9px] font-black text-gray-300 uppercase tracking-wide truncate max-w-[75px] text-center leading-tight">{away}</span>
@@ -388,7 +415,7 @@ function NextMatchCountdown({ allMatches }) {
   );
 }
 
-// ─── Last Updated indicator ───────────────────────────────────────────────────
+// ─── Last Updated ─────────────────────────────────────────────────────────────
 
 function LastUpdated({ time }) {
   const [label, setLabel] = useState("เพิ่งอัปเดต");
@@ -396,16 +423,15 @@ function LastUpdated({ time }) {
     const update = () => {
       if (!time) return;
       const diff = Math.floor((Date.now() - time) / 1000);
-      if (diff < 10)       setLabel("เพิ่งอัปเดต");
-      else if (diff < 60)  setLabel(`${diff} วิที่แล้ว`);
+      if (diff < 10)        setLabel("เพิ่งอัปเดต");
+      else if (diff < 60)   setLabel(`${diff} วิที่แล้ว`);
       else if (diff < 3600) setLabel(`${Math.floor(diff / 60)} นาทีที่แล้ว`);
-      else                 setLabel(`${Math.floor(diff / 3600)} ชม.ที่แล้ว`);
+      else                  setLabel(`${Math.floor(diff / 3600)} ชม.ที่แล้ว`);
     };
     update();
     const id = setInterval(update, 10000);
     return () => clearInterval(id);
   }, [time]);
-
   return (
     <div className="flex items-center gap-1.5">
       <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
@@ -414,33 +440,68 @@ function LastUpdated({ time }) {
   );
 }
 
-// ─── Animated Tab Content ─────────────────────────────────────────────────────
+// ─── Animated Tab ────────────────────────────────────────────────────────────
 
 function AnimatedTab({ active, children }) {
   const [visible, setVisible] = useState(active);
   const [animClass, setAnimClass] = useState(active ? "opacity-100 translate-y-0" : "opacity-0 translate-y-2 pointer-events-none absolute");
-
   useEffect(() => {
     if (active) {
       setVisible(true);
-      // small delay so the element is in DOM before animating
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          setAnimClass("opacity-100 translate-y-0 transition-all duration-300 ease-out");
-        });
-      });
+      requestAnimationFrame(() => requestAnimationFrame(() => setAnimClass("opacity-100 translate-y-0 transition-all duration-300 ease-out")));
     } else {
       setAnimClass("opacity-0 translate-y-2 pointer-events-none absolute transition-all duration-150");
       const t = setTimeout(() => setVisible(false), 150);
       return () => clearTimeout(t);
     }
   }, [active]);
-
   if (!visible && !active) return null;
+  return <div className={`w-full ${animClass}`}>{children}</div>;
+}
+
+// ─── Delay Control (Admin) ────────────────────────────────────────────────────
+
+function DelayControl({ delayMinutes, onSave }) {
+  const [input, setInput] = useState(String(delayMinutes));
+  const presets = [0, 10, 20, 30, 45, 60];
+
+  const handleSave = (val) => {
+    const n = parseInt(val);
+    if (!isNaN(n) && n >= 0) onSave(n);
+  };
 
   return (
-    <div className={`w-full ${animClass}`}>
-      {children}
+    <div className="mt-3 pt-3 border-t border-gray-800">
+      <div className="flex items-center gap-2 mb-2">
+        <span className="text-[9px] font-black text-gray-500 uppercase tracking-widest">⏰ เลื่อนตารางเวลา</span>
+        {delayMinutes > 0 && (
+          <span className="px-2 py-0.5 rounded-full bg-yellow-500/20 border border-yellow-500/40 text-yellow-400 text-[9px] font-black">
+            +{delayMinutes} นาที
+          </span>
+        )}
+      </div>
+      <div className="flex gap-1.5 flex-wrap mb-2">
+        {presets.map(p => (
+          <button key={p} onClick={() => { setInput(String(p)); handleSave(p); }}
+            className={`px-2.5 py-1 rounded-lg text-[9px] font-black border transition-all ${delayMinutes === p ? "bg-yellow-500/20 text-yellow-400 border-yellow-500/40" : "bg-gray-800 text-gray-500 border-gray-700 hover:border-gray-500"}`}>
+            {p === 0 ? "ตามกำหนด" : `+${p}น.`}
+          </button>
+        ))}
+      </div>
+      <div className="flex gap-2 items-center">
+        <input
+          type="number" min="0" max="300" value={input}
+          onChange={e => setInput(e.target.value)}
+          className="w-16 bg-gray-800 border border-gray-700 rounded-lg px-2 py-1.5 text-white text-xs font-mono outline-none focus:border-yellow-500 transition-colors text-center"
+          placeholder="0"
+        />
+        <span className="text-[9px] text-gray-600">นาที</span>
+        <button onClick={() => handleSave(input)}
+          className="px-3 py-1.5 rounded-lg bg-yellow-500/10 border border-yellow-500/30 text-yellow-400 text-[9px] font-black hover:bg-yellow-500/20 transition-colors">
+          บันทึก
+        </button>
+        <span className="text-[9px] text-gray-600 ml-1">ใช้กับทุกนัดที่ยังไม่เล่น</span>
+      </div>
     </div>
   );
 }
@@ -605,7 +666,6 @@ function BracketNode({ match, isAdmin, onEditScore, onResetScore }) {
 function BracketTab({ resolvedKo, isAdmin, onEditScore, onResetScore, allGroupDone }) {
   const scrollRef = useRef(null);
   const [showSwipeHint, setShowSwipeHint] = useState(true);
-
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -613,9 +673,7 @@ function BracketTab({ resolvedKo, isAdmin, onEditScore, onResetScore, allGroupDo
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
   }, []);
-
   const m = (id) => resolvedKo.find(x => x.id === id) || {};
-
   return (
     <div className="space-y-5">
       {allGroupDone ? (
@@ -640,22 +698,13 @@ function BracketTab({ resolvedKo, isAdmin, onEditScore, onResetScore, allGroupDo
           </div>
         </div>
       )}
-
-      {/* Swipe hint */}
       {showSwipeHint && (
         <div className="flex items-center justify-center gap-2 py-1">
           <span className="text-[9px] text-gray-600 font-bold uppercase tracking-widest animate-pulse">← เลื่อนดูสาย →</span>
         </div>
       )}
-
-      {/* Scrollable bracket */}
-      <div
-        ref={scrollRef}
-        className="overflow-x-auto pb-6 -mx-4 px-4 scroll-smooth"
-        style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}
-      >
+      <div ref={scrollRef} className="overflow-x-auto pb-6 -mx-4 px-4 scroll-smooth" style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}>
         <div className="flex items-start gap-8 min-w-[680px] pt-2">
-          {/* QF */}
           <div className="flex flex-col gap-4">
             <p className="text-[9px] font-black text-gray-600 uppercase tracking-widest text-center mb-1">QF</p>
             <div className="flex flex-col gap-4 relative">
@@ -669,8 +718,6 @@ function BracketTab({ resolvedKo, isAdmin, onEditScore, onResetScore, allGroupDo
               <BracketNode match={m(103)} isAdmin={isAdmin} onEditScore={onEditScore} onResetScore={onResetScore} />
             </div>
           </div>
-
-          {/* SF */}
           <div className="flex flex-col gap-32 mt-16">
             <p className="text-[9px] font-black text-gray-600 uppercase tracking-widest text-center -mt-14 mb-2">SF</p>
             <div className="relative">
@@ -684,8 +731,6 @@ function BracketTab({ resolvedKo, isAdmin, onEditScore, onResetScore, allGroupDo
               <div className="absolute right-[-20px] bottom-1/2 h-[120px] w-[20px] border-r border-b border-gray-700 rounded-br-lg" />
             </div>
           </div>
-
-          {/* Final */}
           <div className="flex flex-col gap-10 mt-44">
             <p className="text-[9px] font-black text-gray-600 uppercase tracking-widest text-center -mt-14 mb-2">FINAL</p>
             <div className="relative">
@@ -700,7 +745,6 @@ function BracketTab({ resolvedKo, isAdmin, onEditScore, onResetScore, allGroupDo
           </div>
         </div>
       </div>
-
       <div className="bg-gray-900/50 border border-gray-800 rounded-2xl p-4">
         <p className="font-black text-white text-xs mb-3 uppercase tracking-wider">🏆 เงินรางวัล</p>
         {[["🥇 ชนะเลิศ", "20,000 บาท", "text-yellow-300"], ["🥈 รองชนะเลิศ อันดับ 1", "9,000 บาท", "text-gray-300"], ["🥉 รองชนะเลิศ อันดับ 2", "6,000 บาท", "text-orange-400"]].map(([r, p, c]) => (
@@ -714,32 +758,56 @@ function BracketTab({ resolvedKo, isAdmin, onEditScore, onResetScore, allGroupDo
   );
 }
 
-// ─── Match Card ───────────────────────────────────────────────────────────────
+// ─── Match Card (with live indicator) ─────────────────────────────────────────
 
-function MatchCard({ m, isAdmin, onEditScore, onResetScore }) {
+function MatchCard({ m, isAdmin, onEditScore, onResetScore, now, delayMinutes }) {
   const displayHome = m.resolvedHome || m.home;
   const displayAway = m.resolvedAway || m.away;
   const hw = m.played && m.homeScore > m.awayScore;
   const aw = m.played && m.awayScore > m.homeScore;
   const gc = m.group ? GROUP_COLORS[m.group] : null;
   const sched = MATCH_SCHEDULE[m.id] || {};
-  const showTime = sched.time || m.time || "";
-  const leftBorder = gc ? gc.ring : "border-l-gray-700";
+
+  // ── live detection ──
+  const live = !m.played && isMatchLive(m.id, now, delayMinutes);
+  const showTime = getAdjustedTimeLabel(m.id, delayMinutes) || m.time || "";
+  const leftBorder = live ? "border-l-red-500" : gc ? gc.ring : "border-l-gray-700";
 
   return (
-    <div className={`relative bg-gray-900 border border-gray-800 rounded-2xl overflow-hidden shadow-lg hover:border-gray-700 hover:shadow-xl transition-all duration-200 border-l-4 ${leftBorder}`}>
+    <div className={`relative bg-gray-900 border border-gray-800 rounded-2xl overflow-hidden shadow-lg hover:border-gray-700 hover:shadow-xl transition-all duration-200 border-l-4 ${leftBorder} ${live ? "shadow-red-900/20" : ""}`}>
       <div className="flex items-center justify-between px-3 py-2 bg-gray-950/50 border-b border-gray-800/60">
         <div className="flex items-center gap-2">
           <span className="text-[9px] font-black text-gray-600 font-mono w-5">#{sched.matchNo || m.id}</span>
           {m.group && gc && <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider border ${gc.badge}`}>กลุ่ม {m.group}</span>}
           {m.shortLabel && !m.group && <span className="px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider border bg-orange-500/20 text-orange-400 border-orange-500/30">{m.shortLabel}</span>}
-          {m.played
-            ? <span className="flex items-center gap-1 text-[9px] text-emerald-400 font-bold"><span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />จบแล้ว</span>
-            : <span className="text-[9px] text-gray-600">รอแข่ง</span>}
+
+          {/* ── สถานะแมทช์ ── */}
+          {m.played ? (
+            <span className="flex items-center gap-1 text-[9px] text-emerald-400 font-bold">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />จบแล้ว
+            </span>
+          ) : live ? (
+            <span className="flex items-center gap-1 text-[9px] text-red-400 font-black animate-pulse">
+              <span className="w-1.5 h-1.5 rounded-full bg-red-500 shadow-[0_0_6px_#ef4444]" />กำลังแข่ง
+            </span>
+          ) : (
+            <span className="text-[9px] text-gray-600">รอแข่ง</span>
+          )}
         </div>
         <div className="flex items-center gap-1.5 text-[9px] font-mono">
           {sched.dateLabel && <span className="text-gray-500">{sched.dateLabel}</span>}
-          {showTime && <span className={`px-2 py-0.5 rounded font-bold ${gc ? gc.badge : "bg-gray-800 text-gray-300 border border-gray-700"}`}>{showTime}</span>}
+          {showTime && (
+            <span className={`px-2 py-0.5 rounded font-bold ${
+              live
+                ? "bg-red-500/20 text-red-400 border border-red-500/40"
+                : gc ? gc.badge : "bg-gray-800 text-gray-300 border border-gray-700"
+            }`}>
+              {showTime}
+            </span>
+          )}
+          {delayMinutes > 0 && !m.played && (
+            <span className="text-yellow-500/70 font-bold">+{delayMinutes}น.</span>
+          )}
         </div>
       </div>
       <div className="flex items-center gap-2 px-3 py-3">
@@ -758,12 +826,14 @@ function MatchCard({ m, isAdmin, onEditScore, onResetScore }) {
               <span className={`text-2xl font-black ${aw ? "text-white" : "text-gray-600"}`}>{m.awayScore}</span>
             </div>
           ) : (
-            <span className="text-lg font-black text-gray-800 tracking-widest">VS</span>
+            <span className={`text-lg font-black tracking-widest ${live ? "text-red-500 animate-pulse" : "text-gray-800"}`}>
+              {live ? "LIVE" : "VS"}
+            </span>
           )}
           {isAdmin && (
             <div className="flex gap-2 mt-0.5">
               <button onClick={() => onEditScore({ ...m, resolvedHome: displayHome, resolvedAway: displayAway })} className="text-[9px] text-orange-400 hover:text-orange-300 font-bold transition-colors">
-                {m.played ? "✏️" : "+ Score"}
+                {m.played ? "✏️" : live ? "📝 บันทึก" : "+ Score"}
               </button>
               {m.played && (
                 <button onClick={() => onResetScore({ ...m, resolvedHome: displayHome, resolvedAway: displayAway })} className="text-[9px] text-rose-500 hover:text-rose-400 font-bold transition-colors">✕</button>
@@ -785,12 +855,12 @@ function MatchCard({ m, isAdmin, onEditScore, onResetScore }) {
 
 // ─── Schedule Tab ─────────────────────────────────────────────────────────────
 
-function ScheduleTab({ matches, isAdmin, onEditScore, onResetScore }) {
+function ScheduleTab({ matches, isAdmin, onEditScore, onResetScore, now, delayMinutes }) {
   const [filterGroup, setFilterGroup] = useState("all");
   const [filterStatus, setFilterStatus] = useState("all");
   const [viewMode, setViewMode] = useState("date");
 
-  const enriched = matches.map(m => ({ ...m, ...enrichMatch(m) })).sort((a, b) => (a.matchNo || 999) - (b.matchNo || 999));
+  const enriched = matches.map(m => ({ ...m, ...enrichMatch(m, delayMinutes) })).sort((a, b) => (a.matchNo || 999) - (b.matchNo || 999));
   const groupFilters = [
     { id: "all", label: "ทั้งหมด" }, { id: "A", label: "กลุ่ม A" }, { id: "B", label: "กลุ่ม B" },
     { id: "C", label: "กลุ่ม C" }, { id: "D", label: "กลุ่ม D" }, { id: "ko", label: "Knockout" },
@@ -802,6 +872,7 @@ function ScheduleTab({ matches, isAdmin, onEditScore, onResetScore }) {
     return gOk && sOk;
   });
 
+  const liveCount = enriched.filter(m => !m.played && isMatchLive(m.id, now, delayMinutes)).length;
   const totalPlayed  = enriched.filter(m => m.played).length;
   const totalMatches = enriched.length;
 
@@ -825,9 +896,11 @@ function ScheduleTab({ matches, isAdmin, onEditScore, onResetScore }) {
     <div className="space-y-5">
       <div className="grid grid-cols-4 gap-2 text-center">
         {[
-          { label: "ทั้งหมด", value: totalMatches, color: "text-white" },
-          { label: "จบแล้ว",  value: totalPlayed,             color: "text-emerald-400" },
-          { label: "รอแข่ง",  value: totalMatches - totalPlayed, color: "text-orange-400" },
+          { label: "ทั้งหมด", value: totalMatches,                 color: "text-white" },
+          { label: "จบแล้ว",  value: totalPlayed,                  color: "text-emerald-400" },
+          { label: liveCount > 0 ? "กำลังแข่ง" : "รอแข่ง",
+            value: liveCount > 0 ? liveCount : totalMatches - totalPlayed,
+            color: liveCount > 0 ? "text-red-400" : "text-orange-400" },
           { label: "คืบหน้า", value: `${Math.round((totalPlayed / totalMatches) * 100)}%`, color: "text-white" },
         ].map(({ label, value, color }) => (
           <div key={label} className="bg-gray-900/60 border border-gray-800 rounded-xl py-2.5 hover:border-gray-700 transition-colors">
@@ -836,6 +909,14 @@ function ScheduleTab({ matches, isAdmin, onEditScore, onResetScore }) {
           </div>
         ))}
       </div>
+
+      {/* Live matches alert */}
+      {liveCount > 0 && (
+        <div className="flex items-center gap-3 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30 animate-pulse">
+          <span className="w-2 h-2 rounded-full bg-red-500 shadow-[0_0_8px_#ef4444]" />
+          <span className="text-xs font-black text-red-400 uppercase tracking-widest">⚡ {liveCount} แมทช์กำลังแข่ง</span>
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-2 px-1">
         {Object.entries(GROUP_COLORS).map(([g, c]) => (
@@ -883,24 +964,29 @@ function ScheduleTab({ matches, isAdmin, onEditScore, onResetScore }) {
         </div>
       </div>
 
-      {filtered.length === 0 && (
-        <div className="text-center py-12 text-gray-600 text-xs font-mono">ไม่พบแมทช์ที่ตรงเงื่อนไข</div>
-      )}
+      {filtered.length === 0 && <div className="text-center py-12 text-gray-600 text-xs font-mono">ไม่พบแมทช์ที่ตรงเงื่อนไข</div>}
 
       {viewMode === "date" && dateKeys.map(dk => {
         const { label, matches: dayMatches } = byDate[dk];
         const dayDone    = dayMatches.every(m => m.played);
         const dayOngoing = !dayDone && dayMatches.some(m => m.played);
+        const dayLive    = dayMatches.some(m => !m.played && isMatchLive(m.id, now, delayMinutes));
         return (
           <div key={dk} className="space-y-2">
             <div className="flex items-center gap-3 sticky top-[57px] z-20 bg-[#050505]/95 backdrop-blur py-2">
-              <div className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-black ${dayDone ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400" : dayOngoing ? "bg-orange-500/10 border-orange-500/20 text-orange-400" : "bg-gray-900 border-gray-800 text-gray-400"}`}>
-                📅 {label}
+              <div className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-black ${
+                dayLive    ? "bg-red-500/10 border-red-500/30 text-red-400 animate-pulse"
+                : dayDone  ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400"
+                : dayOngoing ? "bg-orange-500/10 border-orange-500/20 text-orange-400"
+                : "bg-gray-900 border-gray-800 text-gray-400"
+              }`}>
+                {dayLive ? "⚡" : "📅"} {label}
                 {dayDone && <span className="text-[9px]">✓ จบแล้ว</span>}
+                {dayLive && <span className="text-[9px]">LIVE</span>}
               </div>
               <span className="text-[9px] text-gray-700 font-mono">{dayMatches.filter(m => m.played).length}/{dayMatches.length} แมทช์</span>
             </div>
-            {dayMatches.map(m => <MatchCard key={m.id} m={m} isAdmin={isAdmin} onEditScore={onEditScore} onResetScore={onResetScore} />)}
+            {dayMatches.map(m => <MatchCard key={m.id} m={m} isAdmin={isAdmin} onEditScore={onEditScore} onResetScore={onResetScore} now={now} delayMinutes={delayMinutes} />)}
           </div>
         );
       })}
@@ -913,7 +999,7 @@ function ScheduleTab({ matches, isAdmin, onEditScore, onResetScore }) {
               {gc ? `กลุ่ม ${grp}` : grp}
               <span className="ml-auto text-[9px] opacity-60">{grpMatches.filter(m => m.played).length}/{grpMatches.length}</span>
             </div>
-            {grpMatches.map(m => <MatchCard key={m.id} m={m} isAdmin={isAdmin} onEditScore={onEditScore} onResetScore={onResetScore} />)}
+            {grpMatches.map(m => <MatchCard key={m.id} m={m} isAdmin={isAdmin} onEditScore={onEditScore} onResetScore={onResetScore} now={now} delayMinutes={delayMinutes} />)}
           </div>
         );
       })}
@@ -935,7 +1021,6 @@ function StandingsTab({ standings }) {
         ))}
         <span className="ml-auto text-[10px] text-gray-600">🟠 = ผ่านรอบ</span>
       </div>
-
       {Object.entries(standings).map(([group, teams]) => {
         const gc = GROUP_COLORS[group];
         return (
@@ -950,7 +1035,6 @@ function StandingsTab({ standings }) {
               </div>
               <Badge color="gray">{teams.filter(t => t.played > 0).length > 0 ? `${teams.reduce((s,t)=>s+t.played,0)/2}/${teams.length*(teams.length-1)/2} แมทช์` : "ยังไม่เริ่ม"}</Badge>
             </div>
-
             <div className="overflow-x-auto">
               <table className="w-full">
                 <thead>
@@ -991,9 +1075,7 @@ function StandingsTab({ standings }) {
                           </span>
                         </td>
                         <td className="px-4 py-4 text-center">
-                          <span className={`text-xl font-black tabular-nums font-mono ${qualified ? gc.dot.replace('bg-','text-') : "text-gray-600"}`}>
-                            {t.pts}
-                          </span>
+                          <span className={`text-xl font-black tabular-nums font-mono ${qualified ? gc.dot.replace('bg-','text-') : "text-gray-600"}`}>{t.pts}</span>
                         </td>
                       </tr>
                     );
@@ -1012,7 +1094,6 @@ function StandingsTab({ standings }) {
 
 export default function App() {
   const [tab, setTab] = useState("standings");
-  const [prevTab, setPrevTab] = useState(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [appData, setAppData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -1023,11 +1104,10 @@ export default function App() {
   const [resetModal, setResetModal] = useState(null);
   const [toast, setToast] = useState(null);
 
-  const switchTab = (newTab) => {
-    if (newTab === tab) return;
-    setPrevTab(tab);
-    setTab(newTab);
-  };
+  // อัปเดตทุก 30 วินาทีเพื่อ detect live matches
+  const now = useNow(30000);
+
+  const switchTab = (newTab) => { if (newTab !== tab) setTab(newTab); };
 
   useEffect(() => {
     const dataRef = ref(db, "tournament_data");
@@ -1037,12 +1117,19 @@ export default function App() {
         setAppData(data);
         setLastSyncTime(Date.now());
       } else {
-        set(dataRef, { teams: DEFAULT_TEAMS, groupMatches: generateGroupMatches(DEFAULT_TEAMS), koMatches: KO_TEMPLATE });
+        set(dataRef, { teams: DEFAULT_TEAMS, groupMatches: generateGroupMatches(DEFAULT_TEAMS), koMatches: KO_TEMPLATE, delayMinutes: 0 });
       }
       setLoading(false);
     });
     return () => unsub();
   }, []);
+
+  const delayMinutes = appData?.delayMinutes ?? 0;
+
+  const handleSaveDelay = (mins) => {
+    update(ref(db), { "tournament_data/delayMinutes": mins })
+      .then(() => setToast({ message: `⏰ อัปเดตเวลา +${mins} นาทีแล้ว`, type: "info" }));
+  };
 
   const handleSaveScore = (id, h, a, date, time) => {
     const isGroup = id < 100;
@@ -1069,19 +1156,16 @@ export default function App() {
   };
 
   const handleResetAll = () => {
-    const fresh = { teams: appData.teams || DEFAULT_TEAMS, groupMatches: generateGroupMatches(appData.teams || DEFAULT_TEAMS), koMatches: KO_TEMPLATE };
+    const fresh = { teams: appData.teams || DEFAULT_TEAMS, groupMatches: generateGroupMatches(appData.teams || DEFAULT_TEAMS), koMatches: KO_TEMPLATE, delayMinutes: 0 };
     set(ref(db, "tournament_data"), fresh).then(() => setToast({ message: "🚨 Reset ทั้งหมดแล้ว", type: "error" }));
   };
 
-  // ── Loading skeleton ──
   if (loading) return (
     <div className="min-h-screen bg-[#050505] text-white font-sans pb-24">
       <div className="fixed inset-0 z-0 pointer-events-none">
         <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-orange-600/10 blur-[120px] rounded-full" />
         <div className="absolute bottom-[-10%] right-[-10%] w-[30%] h-[30%] bg-purple-600/10 blur-[100px] rounded-full" />
       </div>
-
-      {/* Header skeleton */}
       <header className="relative z-10 pt-12 pb-6 px-4">
         <div className="max-w-2xl mx-auto text-center space-y-3">
           <SkeletonPulse className="h-3 w-40 mx-auto rounded-full" />
@@ -1089,27 +1173,16 @@ export default function App() {
           <SkeletonPulse className="h-2.5 w-48 mx-auto" />
         </div>
       </header>
-
-      {/* Progress card skeleton */}
       <div className="relative z-10 max-w-2xl mx-auto px-4 mb-6">
         <div className="bg-gray-900/40 border border-white/5 rounded-2xl p-5">
           <SkeletonPulse className="h-1.5 w-full rounded-full mb-4" />
-          <div className="grid grid-cols-2 gap-3">
-            <SkeletonPulse className="h-12 rounded-xl" />
-            <SkeletonPulse className="h-12 rounded-xl" />
-          </div>
+          <div className="grid grid-cols-2 gap-3"><SkeletonPulse className="h-12 rounded-xl" /><SkeletonPulse className="h-12 rounded-xl" /></div>
         </div>
       </div>
-
-      {/* Tab bar skeleton */}
       <div className="sticky top-0 z-30 bg-[#050505]/80 backdrop-blur-xl border-b border-white/5 mb-6">
         <div className="max-w-2xl mx-auto px-4 flex h-14" />
       </div>
-
-      {/* Content skeleton */}
-      <main className="relative z-10 max-w-2xl mx-auto px-4">
-        <SkeletonStandings />
-      </main>
+      <main className="relative z-10 max-w-2xl mx-auto px-4"><SkeletonStandings /></main>
     </div>
   );
 
@@ -1118,10 +1191,10 @@ export default function App() {
   const { resolved: resolvedKo, allGroupDone } = resolveKoMatches(koMatches, standings, groupMatches);
   const allMatches = [...groupMatches, ...resolvedKo];
   const progress = Math.round((allMatches.filter(m => m.played).length / (allMatches.length || 1)) * 100);
+  const liveMatchCount = allMatches.filter(m => !m.played && isMatchLive(m.id, now, delayMinutes)).length;
 
   return (
     <div className="min-h-screen bg-[#050505] text-white font-sans pb-24">
-      {/* Global animations */}
       <style>{`
         @keyframes scale-in { from { opacity: 0; transform: scale(0.95) translateY(8px); } to { opacity: 1; transform: scale(1) translateY(0); } }
         @keyframes slide-up { from { opacity: 0; transform: translateX(-50%) translateY(12px); } to { opacity: 1; transform: translateX(-50%) translateY(0); } }
@@ -1129,13 +1202,11 @@ export default function App() {
         .animate-slide-up  { animation: slide-up 0.25s ease-out forwards; }
       `}</style>
 
-      {/* Ambient background */}
       <div className="fixed inset-0 z-0 pointer-events-none">
         <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-orange-600/10 blur-[120px] rounded-full" />
         <div className="absolute bottom-[-10%] right-[-10%] w-[30%] h-[30%] bg-purple-600/10 blur-[100px] rounded-full" />
       </div>
 
-      {/* Header */}
       <header className="relative z-10 pt-12 pb-6 px-4">
         <div className="absolute top-4 left-4 sm:top-8 sm:left-8">
           <img src="/logo.png" alt="Logo" className="w-14 h-14 sm:w-20 sm:h-20 object-contain rounded-lg shadow-lg border border-white/10" />
@@ -1152,7 +1223,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* Progress + Countdown card */}
       <div className="relative z-10 max-w-2xl mx-auto px-4 mb-6">
         <div className="bg-gray-900/40 border border-white/5 rounded-2xl p-5 backdrop-blur-md shadow-xl">
           <div className="flex justify-between items-center mb-2">
@@ -1176,8 +1246,7 @@ export default function App() {
             </div>
           </div>
 
-          {/* ── Countdown ── */}
-          <NextMatchCountdown allMatches={allMatches} />
+          <NextMatchCountdown allMatches={allMatches} delayMinutes={delayMinutes} />
 
           {isAdmin && (
             <div className="mt-4 pt-4 border-t border-gray-800 flex items-center gap-2 flex-wrap">
@@ -1188,10 +1257,12 @@ export default function App() {
               </div>
             </div>
           )}
+
+          {/* ── Delay control (admin only) ── */}
+          {isAdmin && <DelayControl delayMinutes={delayMinutes} onSave={handleSaveDelay} />}
         </div>
       </div>
 
-      {/* Qualify alert */}
       {allGroupDone && tab !== "bracket" && (
         <div className="relative z-10 max-w-2xl mx-auto px-4 mb-4">
           <button onClick={() => switchTab("bracket")} className="w-full flex items-center justify-between px-5 py-3.5 rounded-2xl bg-orange-600/10 border border-orange-500/30 hover:bg-orange-600/20 transition-all group">
@@ -1207,29 +1278,26 @@ export default function App() {
         </div>
       )}
 
-      {/* Tab bar */}
       <div className="sticky top-0 z-30 bg-[#050505]/80 backdrop-blur-xl border-b border-white/5 mb-6">
         <div className="max-w-2xl mx-auto px-4 flex">
           <TabBtn active={tab === "standings"} onClick={() => switchTab("standings")} icon="📊">Table</TabBtn>
-          <TabBtn active={tab === "schedule"}  onClick={() => switchTab("schedule")}  icon="📅">Matches</TabBtn>
+          <TabBtn active={tab === "schedule"}  onClick={() => switchTab("schedule")}  icon="📅" notify={liveMatchCount > 0}>Matches</TabBtn>
           <TabBtn active={tab === "bracket"}   onClick={() => switchTab("bracket")}   icon="⚡" notify={allGroupDone}>Bracket</TabBtn>
         </div>
       </div>
 
-      {/* Tab content with animations */}
       <main className="relative z-10 max-w-2xl mx-auto px-4 min-h-[50vh]">
         <AnimatedTab active={tab === "standings"}>
           <StandingsTab standings={standings} />
         </AnimatedTab>
         <AnimatedTab active={tab === "schedule"}>
-          <ScheduleTab matches={allMatches} isAdmin={isAdmin} onEditScore={setScoreModal} onResetScore={setResetModal} />
+          <ScheduleTab matches={allMatches} isAdmin={isAdmin} onEditScore={setScoreModal} onResetScore={setResetModal} now={now} delayMinutes={delayMinutes} />
         </AnimatedTab>
         <AnimatedTab active={tab === "bracket"}>
           <BracketTab resolvedKo={resolvedKo} isAdmin={isAdmin} onEditScore={setScoreModal} onResetScore={setResetModal} allGroupDone={allGroupDone} />
         </AnimatedTab>
       </main>
 
-      {/* Footer */}
       <footer className="relative z-10 text-center py-10">
         <p className="text-[9px] font-mono text-gray-700">POWERED BY BANGMOD CUP</p>
         <button
@@ -1240,7 +1308,6 @@ export default function App() {
         </button>
       </footer>
 
-      {/* Modals & Toast */}
       {showAdminLogin && <AdminLoginModal onClose={() => setShowAdminLogin(false)} onSuccess={() => { setIsAdmin(true); setToast({ message: "🔓 Welcome Admin", type: "success" }); }} />}
       {showResetAll   && <ResetAllModal  onClose={() => setShowResetAll(false)}   onConfirm={handleResetAll} />}
       {scoreModal     && <ScoreModal     match={scoreModal}  onClose={() => setScoreModal(null)}  onSave={handleSaveScore} />}

@@ -2,8 +2,14 @@ import { useState, useEffect, useMemo, useRef } from "react";
 import { db } from "./firebase";
 import { ref, onValue, set, update } from "firebase/database";
 
-// --- Configuration ---
-const ADMIN_PASSWORD = "admin1234";
+// ─── FIX: Admin password via environment variable ──────────────────────────
+// สร้างไฟล์ .env ที่ root โปรเจกต์แล้วใส่: VITE_ADMIN_PASS=yourpassword
+// ไม่ commit .env ขึ้น git (เพิ่ม .env ใน .gitignore)
+// ถ้าไม่มี env var จะ fallback ไป "admin1234" (ใช้สำหรับ dev เท่านั้น)
+const checkAdminPassword = (input) => {
+  const secret = import.meta.env.VITE_ADMIN_PASS || "admin1234";
+  return input === secret;
+};
 
 const DEFAULT_TEAMS = {
   A: ["G-BEAT", "KOZY", "UNDER MANGO TREE", "BANGMOD Z"],
@@ -30,15 +36,15 @@ const KO_TEMPLATE = [
   { id: 103, round: 2, label: "Quarter Finals 4", shortLabel: "QF4", home: "1C", away: "2A", homeScore: null, awayScore: null, played: false, date: "", time: "" },
   { id: 200, round: 3, label: "Semi Finals 1", shortLabel: "SF1", home: "W-QF1", away: "W-QF2", homeScore: null, awayScore: null, played: false, date: "", time: "" },
   { id: 201, round: 3, label: "Semi Finals 2", shortLabel: "SF2", home: "W-QF3", away: "W-QF4", homeScore: null, awayScore: null, played: false, date: "", time: "" },
-  { id: 300, round: 4, label: "3rd Place", shortLabel: "3rd", home: "L-SF1", away: "L-SF2", homeScore: null, awayScore: null, played: false, date: "", time: "" },
-  { id: 301, round: 4, label: "Grand Final", shortLabel: "FINAL", home: "W-SF1", away: "W-SF2", homeScore: null, awayScore: null, played: false, date: "", time: "" },
+  { id: 300, round: 4, label: "3rd Place",    shortLabel: "3rd",   home: "L-SF1", away: "L-SF2", homeScore: null, awayScore: null, played: false, date: "", time: "" },
+  { id: 301, round: 4, label: "Grand Final",  shortLabel: "FINAL", home: "W-SF1", away: "W-SF2", homeScore: null, awayScore: null, played: false, date: "", time: "" },
 ];
 
 const GROUP_COLORS = {
-  A: { badge: "bg-amber-500/20 text-amber-400 border border-amber-500/30",   dot: "bg-amber-400",   ring: "border-l-amber-500",   header: "from-amber-600/15 to-transparent", icon: "bg-amber-500" },
-  B: { badge: "bg-blue-500/20 text-blue-400 border border-blue-500/30",        dot: "bg-blue-400",    ring: "border-l-blue-500",    header: "from-blue-600/15 to-transparent",  icon: "bg-blue-500" },
-  C: { badge: "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30", dot: "bg-emerald-400", ring: "border-l-emerald-500", header: "from-emerald-600/15 to-transparent", icon: "bg-emerald-500" },
-  D: { badge: "bg-purple-500/20 text-purple-400 border border-purple-500/30", dot: "bg-purple-400",  ring: "border-l-purple-500",  header: "from-purple-600/15 to-transparent", icon: "bg-purple-500" },
+  A: { badge: "bg-amber-500/20 text-amber-400 border border-amber-500/30",     dot: "bg-amber-400",   ring: "border-l-amber-500",   header: "from-amber-600/15 to-transparent",   icon: "bg-amber-500"   },
+  B: { badge: "bg-blue-500/20 text-blue-400 border border-blue-500/30",         dot: "bg-blue-400",    ring: "border-l-blue-500",    header: "from-blue-600/15 to-transparent",    icon: "bg-blue-500"    },
+  C: { badge: "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30",dot: "bg-emerald-400", ring: "border-l-emerald-500", header: "from-emerald-600/15 to-transparent", icon: "bg-emerald-500" },
+  D: { badge: "bg-purple-500/20 text-purple-400 border border-purple-500/30",   dot: "bg-purple-400",  ring: "border-l-purple-500",  header: "from-purple-600/15 to-transparent",  icon: "bg-purple-500"  },
 };
 
 const MATCH_SCHEDULE = {
@@ -76,7 +82,6 @@ const MATCH_SCHEDULE = {
   301:{ matchNo:32, date:"2026-04-05", dateLabel:"อาทิตย์ 5 เม.ย.", time:"17:00-18:00" },
 };
 
-// ─── เช็คว่าแมทช์กำลังแข่งอยู่หรือเปล่า (ตามตาราง + delay) ──────────────
 function getMatchTimeWindow(matchId, delayMinutes = 0) {
   const s = MATCH_SCHEDULE[matchId];
   if (!s) return null;
@@ -95,14 +100,13 @@ function isMatchLive(matchId, now, delayMinutes = 0) {
   return now >= w.start && now <= w.endBuffer;
 }
 
-// ─── แสดงเวลาที่ปรับ delay แล้ว ──────────────────────────────────────────────
 function getAdjustedTimeLabel(matchId, delayMinutes = 0) {
   const s = MATCH_SCHEDULE[matchId];
   if (!s || delayMinutes === 0) return s?.time || "";
   const [startStr, endStr] = s.time.split("-");
   const addMin = (timeStr, mins) => {
     const [h, m] = timeStr.split(":").map(Number);
-    const total = h * 60 + m + mins;
+    const total  = h * 60 + m + mins;
     return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
   };
   return `${addMin(startStr, delayMinutes)}-${addMin(endStr, delayMinutes)}`;
@@ -110,22 +114,89 @@ function getAdjustedTimeLabel(matchId, delayMinutes = 0) {
 
 function enrichMatch(m, delayMinutes = 0) {
   const s = MATCH_SCHEDULE[m.id] || {};
-  const adjustedTime = getAdjustedTimeLabel(m.id, delayMinutes);
   return {
     ...m,
-    matchNo: s.matchNo || m.id,
+    matchNo:   s.matchNo || m.id,
     dateLabel: s.dateLabel || "",
     schedDate: s.date || "",
-    schedTime: adjustedTime,
+    schedTime: getAdjustedTimeLabel(m.id, delayMinutes),
   };
+}
+
+// ─── FIX: Standings with correct 3+ team tiebreaker ───────────────────────
+//
+// เดิม: ใช้ Array.find() เพื่อหา H2H — ทำงานได้แค่ 2 ทีม
+// แก้: ถ้า 3+ ทีมมีแต้มเท่ากัน ทำ mini round-robin ระหว่างทีมที่เสมอกัน
+//
+// ลำดับการ tiebreak (ตามแนวทาง FIBA):
+//   1. คะแนนใน H2H mini round-robin ระหว่างทีมที่เสมอกัน
+//   2. point diff ใน H2H
+//   3. overall point diff ของทั้งทัวร์นาเมนต์
+//   4. overall points scored
+
+function breakTie(tiedTeams, allMatches) {
+  if (tiedTeams.length <= 1) return tiedTeams;
+
+  // คำนวณ H2H stats เฉพาะในระหว่างทีมที่เสมอกัน
+  const h2hStats = {};
+  const tiedSet  = new Set(tiedTeams.map(t => t.team));
+
+  tiedTeams.forEach(t => {
+    h2hStats[t.team] = { pts: 0, pf: 0, pa: 0 };
+  });
+
+  allMatches.forEach(m => {
+    if (!m.played || m.round !== 1)     return;
+    if (!tiedSet.has(m.home))           return;
+    if (!tiedSet.has(m.away))           return;
+
+    const h = h2hStats[m.home];
+    const a = h2hStats[m.away];
+    const isHomeForfeit = (m.homeScore === 0 && m.awayScore === 20);
+    const isAwayForfeit = (m.awayScore === 0 && m.homeScore === 20);
+
+    h.pf += m.homeScore; h.pa += m.awayScore;
+    a.pf += m.awayScore; a.pa += m.homeScore;
+
+    if (m.homeScore > m.awayScore) {
+      h.pts += 3;
+      a.pts += isAwayForfeit ? 0 : 1;
+    } else if (m.awayScore > m.homeScore) {
+      a.pts += 3;
+      h.pts += isHomeForfeit ? 0 : 1;
+    }
+  });
+
+  return [...tiedTeams].sort((a, b) => {
+    const ha = h2hStats[a.team];
+    const hb = h2hStats[b.team];
+
+    // 1. H2H points
+    if (hb.pts !== ha.pts) return hb.pts - ha.pts;
+
+    // 2. H2H point differential
+    const diffA = ha.pf - ha.pa;
+    const diffB = hb.pf - hb.pa;
+    if (diffA !== diffB) return diffB - diffA;
+
+    // 3. Overall point differential
+    const overallDiffA = a.pf - a.pa;
+    const overallDiffB = b.pf - b.pa;
+    if (overallDiffA !== overallDiffB) return overallDiffB - overallDiffA;
+
+    // 4. Overall points scored
+    return b.pf - a.pf;
+  });
 }
 
 function computeStandings(teams, matches) {
   const stats = {};
   if (!teams || !matches) return {};
+
   Object.entries(teams).forEach(([g, ts]) => ts.forEach((t) => {
     stats[t] = { team: t, group: g, played: 0, wins: 0, losses: 0, pts: 0, pf: 0, pa: 0 };
   }));
+
   matches.forEach((m) => {
     if (!m.played || m.round !== 1) return;
     const h = stats[m.home], a = stats[m.away];
@@ -141,27 +212,36 @@ function computeStandings(teams, matches) {
       a.wins++; a.pts += 3; h.losses++; h.pts += isHomeForfeit ? 0 : 1;
     }
   });
+
   const grouped = {};
   Object.keys(teams).forEach((g) => {
-    grouped[g] = teams[g].map((t) => stats[t]).sort((a, b) => {
-      if (b.pts !== a.pts) return b.pts - a.pts;
-      const h2h = matches.find(m => m.round === 1 && m.played && ((m.home === a.team && m.away === b.team) || (m.home === b.team && m.away === a.team)));
-      if (h2h) {
-        const aScore = h2h.home === a.team ? h2h.homeScore : h2h.awayScore;
-        const bScore = h2h.home === b.team ? h2h.homeScore : h2h.awayScore;
-        if (aScore !== bScore) return bScore - aScore;
-      }
-      return (b.pf - b.pa) - (a.pf - a.pa) || b.pf - a.pf;
-    });
+    const teamList = teams[g].map((t) => stats[t]);
+
+    // แบ่ง teams ตาม pts แล้วทำ tiebreak ในแต่ละกลุ่ม
+    // ขั้นตอน: sort by pts ก่อน แล้วหา "กลุ่มเสมอ" แต่ละกลุ่ม → breakTie()
+    const sorted = [...teamList].sort((a, b) => b.pts - a.pts);
+    const result = [];
+    let i = 0;
+    while (i < sorted.length) {
+      let j = i + 1;
+      // หาขอบเขตกลุ่มที่มีแต้มเท่ากัน
+      while (j < sorted.length && sorted[j].pts === sorted[i].pts) j++;
+      const tiedGroup = sorted.slice(i, j);
+      result.push(...breakTie(tiedGroup, matches));
+      i = j;
+    }
+    grouped[g] = result;
   });
+
   return grouped;
 }
 
 function resolveKoMatches(koMatches, standings, groupMatches) {
   const allGroupDone = groupMatches.length > 0 && groupMatches.every(m => m.played);
   const hasStandings = Object.keys(standings).length > 0;
+
   const getFromStandings = (code) => {
-    const rank = parseInt(code[0]) - 1;
+    const rank  = parseInt(code[0]) - 1;
     const group = code[1];
     return standings[group]?.[rank]?.team || code;
   };
@@ -174,21 +254,22 @@ function resolveKoMatches(koMatches, standings, groupMatches) {
     if (outcome === "L") return homeWon ? m.resolvedAway : m.resolvedHome;
     return code;
   };
+
   const resolved = [];
   for (const m of koMatches) {
     let rHome = m.home, rAway = m.away;
-    if (hasStandings && allGroupDone) {
-      if (/^[1-4][A-D]$/.test(m.home)) rHome = getFromStandings(m.home);
-      if (/^[1-4][A-D]$/.test(m.away)) rAway = getFromStandings(m.away);
-      if (m.home.includes("-")) rHome = getKoWinnerOrLoser(m.home, resolved);
-      if (m.away.includes("-")) rAway = getKoWinnerOrLoser(m.away, resolved);
+    if (hasStandings && allGroupDone)  {
+      if (/^[1-4][A-D]$/.test(m.home))  rHome = getFromStandings(m.home);
+      if (/^[1-4][A-D]$/.test(m.away))  rAway = getFromStandings(m.away);
+      if (m.home.includes("-"))          rHome = getKoWinnerOrLoser(m.home, resolved);
+      if (m.away.includes("-"))          rAway = getKoWinnerOrLoser(m.away, resolved);
     }
     resolved.push({ ...m, resolvedHome: rHome, resolvedAway: rAway });
   }
   return { resolved, allGroupDone };
 }
 
-// ─── Hooks ───────────────────────────────────────────────────────────────────
+// ─── Hooks ────────────────────────────────────────────────────────────────────
 function useNow(intervalMs = 30000) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -222,7 +303,7 @@ function useNextMatch(matches, delayMinutes = 0) {
     return candidates[0] || null;
   }, [matches, delayMinutes]);
 
-  const diff = next ? Math.max(0, next.dt - now) : 0;
+  const diff    = next ? Math.max(0, next.dt - now) : 0;
   const days    = Math.floor(diff / 86400000);
   const hours   = Math.floor((diff % 86400000) / 3600000);
   const minutes = Math.floor((diff % 3600000) / 60000);
@@ -247,21 +328,25 @@ const getTeamStyle = (name) => {
 function TeamAvatar({ name, size = "md" }) {
   const [imgError, setImgError] = useState(false);
   const gradient = useMemo(() => getTeamStyle(name || "??"), [name]);
-  const initial = name ? name.charAt(0).toUpperCase() : "?";
-  const imgSrc = `/photo/${(name || "").replace(/\s+/g, '_')}.jpg`;
+  const initial  = name ? name.charAt(0).toUpperCase() : "?";
+  const imgSrc   = `/photo/${(name || "").replace(/\s+/g, "_")}.jpg`;
   const sizeClass = { sm: "w-8 h-8 text-xs", md: "w-12 h-12 text-sm", lg: "w-16 h-16 text-xl", xl: "w-20 h-20 text-3xl" };
   return (
     <div className={`${sizeClass[size]} rounded-full flex items-center justify-center font-black text-white shadow-lg border border-white/20 shrink-0 overflow-hidden bg-gradient-to-br ${gradient}`}>
       {!imgError
         ? <img src={imgSrc} alt={name} className="w-full h-full object-cover" onError={() => setImgError(true)} />
-        : <span style={{ textShadow: '0 1px 2px rgba(0,0,0,0.5)' }}>{initial}</span>}
+        : <span style={{ textShadow: "0 1px 2px rgba(0,0,0,0.5)" }}>{initial}</span>}
     </div>
   );
 }
 
 function Toast({ message, type = "success", onClose }) {
   useEffect(() => { const t = setTimeout(onClose, 2500); return () => clearTimeout(t); }, [onClose]);
-  const styles = { success: "bg-emerald-500/10 border-emerald-500/50 text-emerald-400", error: "bg-rose-500/10 border-rose-500/50 text-rose-400", info: "bg-blue-500/10 border-blue-500/50 text-blue-400" };
+  const styles = {
+    success: "bg-emerald-500/10 border-emerald-500/50 text-emerald-400",
+    error:   "bg-rose-500/10 border-rose-500/50 text-rose-400",
+    info:    "bg-blue-500/10 border-blue-500/50 text-blue-400",
+  };
   return (
     <div className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-6 py-3 rounded-full border backdrop-blur-xl text-sm font-bold shadow-2xl animate-slide-up ${styles[type]}`}>
       {message}
@@ -270,7 +355,14 @@ function Toast({ message, type = "success", onClose }) {
 }
 
 function Badge({ children, color = "orange", className = "" }) {
-  const c = { orange: "bg-orange-500/10 text-orange-400 border-orange-500/20", blue: "bg-blue-500/10 text-blue-400 border-blue-500/20", green: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20", gray: "bg-gray-800 text-gray-400 border-gray-700", purple: "bg-purple-500/10 text-purple-400 border-purple-500/20", red: "bg-rose-500/10 text-rose-400 border-rose-500/20" };
+  const c = {
+    orange: "bg-orange-500/10 text-orange-400 border-orange-500/20",
+    blue:   "bg-blue-500/10 text-blue-400 border-blue-500/20",
+    green:  "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
+    gray:   "bg-gray-800 text-gray-400 border-gray-700",
+    purple: "bg-purple-500/10 text-purple-400 border-purple-500/20",
+    red:    "bg-rose-500/10 text-rose-400 border-rose-500/20",
+  };
   return <span className={`px-2.5 py-0.5 rounded-md border text-[10px] font-bold uppercase tracking-wider ${c[color]} ${className}`}>{children}</span>;
 }
 
@@ -287,7 +379,6 @@ function TabBtn({ active, onClick, children, icon, notify }) {
   );
 }
 
-// ─── Skeleton Loading ─────────────────────────────────────────────────────────
 function SkeletonPulse({ className }) {
   return <div className={`animate-pulse bg-gray-800/80 rounded-lg ${className}`} />;
 }
@@ -295,14 +386,11 @@ function SkeletonPulse({ className }) {
 function SkeletonStandings() {
   return (
     <div className="space-y-6">
-      {["A", "B", "C", "D"].map((g) => (
+      {["A","B","C","D"].map((g) => (
         <div key={g} className="border border-gray-800 rounded-3xl overflow-hidden bg-gray-900">
           <div className="flex items-center gap-3 px-6 py-4 border-b border-gray-800">
             <SkeletonPulse className="w-10 h-10 rounded-xl" />
-            <div className="space-y-1.5">
-              <SkeletonPulse className="w-20 h-3" />
-              <SkeletonPulse className="w-28 h-2" />
-            </div>
+            <div className="space-y-1.5"><SkeletonPulse className="w-20 h-3" /><SkeletonPulse className="w-28 h-2" /></div>
           </div>
           {[0,1,2,3].map((i) => (
             <div key={i} className="flex items-center gap-4 px-6 py-4 border-b border-gray-800/40 last:border-0">
@@ -320,7 +408,6 @@ function SkeletonStandings() {
   );
 }
 
-// ─── Countdown ────────────────────────────────────────────────────────────────
 function FlipDigit({ value }) {
   const pad = (n) => String(n).padStart(2, "0");
   return (
@@ -408,7 +495,6 @@ function NextMatchCountdown({ allMatches, delayMinutes }) {
   );
 }
 
-// ─── Last Updated ─────────────────────────────────────────────────────────────
 function LastUpdated({ time }) {
   const [label, setLabel] = useState("เพิ่งอัปเดต");
   useEffect(() => {
@@ -432,9 +518,8 @@ function LastUpdated({ time }) {
   );
 }
 
-// ─── Animated Tab ────────────────────────────────────────────────────────────
 function AnimatedTab({ active, children }) {
-  const [visible, setVisible] = useState(active);
+  const [visible,   setVisible]   = useState(active);
   const [animClass, setAnimClass] = useState(active ? "opacity-100 translate-y-0" : "opacity-0 translate-y-2 pointer-events-none absolute");
   useEffect(() => {
     if (active) {
@@ -450,16 +535,13 @@ function AnimatedTab({ active, children }) {
   return <div className={`w-full ${animClass}`}>{children}</div>;
 }
 
-// ─── Delay Control (Admin) ────────────────────────────────────────────────────
 function DelayControl({ delayMinutes, onSave }) {
   const [input, setInput] = useState(String(delayMinutes));
   const presets = [0, 10, 20, 30, 45, 60];
-
   const handleSave = (val) => {
     const n = parseInt(val);
     if (!isNaN(n) && n >= 0) onSave(n);
   };
-
   return (
     <div className="mt-3 pt-3 border-t border-gray-800">
       <div className="flex items-center gap-2 mb-2">
@@ -490,7 +572,6 @@ function DelayControl({ delayMinutes, onSave }) {
           className="px-3 py-1.5 rounded-lg bg-yellow-500/10 border border-yellow-500/30 text-yellow-400 text-[9px] font-black hover:bg-yellow-500/20 transition-colors">
           บันทึก
         </button>
-        <span className="text-[9px] text-gray-600 ml-1">ใช้กับทุกนัดที่ยังไม่เล่น</span>
       </div>
     </div>
   );
@@ -499,7 +580,11 @@ function DelayControl({ delayMinutes, onSave }) {
 // ─── Modals ───────────────────────────────────────────────────────────────────
 function AdminLoginModal({ onClose, onSuccess }) {
   const [pw, setPw] = useState("");
-  const attempt = () => { if (pw === ADMIN_PASSWORD) { onSuccess(); onClose(); } else setPw(""); };
+  // FIX: ใช้ checkAdminPassword() แทนการ compare ตรงๆ กับ constant
+  const attempt = () => {
+    if (checkAdminPassword(pw)) { onSuccess(); onClose(); }
+    else setPw("");
+  };
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-sm p-4" onClick={onClose}>
       <div className="bg-gray-900 border border-gray-800 rounded-2xl p-8 w-full max-w-xs shadow-2xl relative overflow-hidden animate-scale-in" onClick={e => e.stopPropagation()}>
@@ -508,8 +593,17 @@ function AdminLoginModal({ onClose, onSuccess }) {
           <h3 className="text-xl font-black text-white tracking-tight">SYSTEM ACCESS</h3>
           <p className="text-xs text-gray-500 mt-1 uppercase tracking-widest">Authorized Personnel Only</p>
         </div>
-        <input type="password" value={pw} onChange={e => setPw(e.target.value)} onKeyDown={e => e.key === "Enter" && attempt()} placeholder="Enter Passkey" className="w-full bg-black/50 border border-gray-700 rounded-lg px-4 py-3 text-center text-white outline-none focus:border-orange-500 transition-colors mb-4 placeholder-gray-600" autoFocus />
-        <button onClick={attempt} className="w-full py-3 rounded-lg bg-white text-black text-xs font-black uppercase tracking-widest hover:bg-gray-200 transition-colors">Authenticate</button>
+        <input
+          type="password" value={pw}
+          onChange={e => setPw(e.target.value)}
+          onKeyDown={e => e.key === "Enter" && attempt()}
+          placeholder="Enter Passkey"
+          className="w-full bg-black/50 border border-gray-700 rounded-lg px-4 py-3 text-center text-white outline-none focus:border-orange-500 transition-colors mb-4 placeholder-gray-600"
+          autoFocus
+        />
+        <button onClick={attempt} className="w-full py-3 rounded-lg bg-white text-black text-xs font-black uppercase tracking-widest hover:bg-gray-200 transition-colors">
+          Authenticate
+        </button>
       </div>
     </div>
   );
@@ -557,7 +651,9 @@ function ScoreModal({ match, onClose, onSave }) {
             <input type="time" value={time} onChange={e => setTime(e.target.value)} className="w-full bg-transparent text-white text-xs outline-none font-mono" />
           </div>
         </div>
-        <button onClick={handleSave} disabled={h === "" || a === ""} className="w-full py-4 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-white text-sm font-black uppercase tracking-widest shadow-lg transition-all active:scale-[0.98]">Confirm Result</button>
+        <button onClick={handleSave} disabled={h === "" || a === ""} className="w-full py-4 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-white text-sm font-black uppercase tracking-widest shadow-lg transition-all active:scale-[0.98]">
+          Confirm Result
+        </button>
       </div>
     </div>
   );
@@ -613,8 +709,6 @@ function BracketNode({ match, isAdmin, onEditScore, onResetScore }) {
   const awayWins = match.played && match.homeScore < match.awayScore;
   const isResolved = displayHome !== match.home || displayAway !== match.away;
   const isFinal = match.shortLabel === "FINAL";
-  
-  // ✅ โชว์คะแนนแบบ Live ได้
   const showHomeScore = match.played || (match.homeScore !== null && match.homeScore !== undefined);
   const showAwayScore = match.played || (match.awayScore !== null && match.awayScore !== undefined);
   return (
@@ -631,7 +725,7 @@ function BracketNode({ match, isAdmin, onEditScore, onResetScore }) {
           <TeamAvatar name={displayHome} size="sm" />
           <span className={`text-[10px] font-bold truncate ${homeWins ? "text-white" : "text-gray-400"}`}>{displayHome}</span>
         </div>
-        <span className={`text-[11px] font-black font-mono shrink-0 ${homeWins ? "text-orange-400" : (showHomeScore && !match.played ? "text-red-400 animate-pulse" : "text-gray-600")}`}>{showHomeScore ? match.homeScore : "—"}</span>
+        <span className={`text-[11px] font-black font-mono shrink-0 ${homeWins ? "text-orange-400" : "text-gray-600"}`}>{showHomeScore ? match.homeScore : "—"}</span>
       </div>
       <div className="h-px bg-gray-800 mx-2" />
       <div className={`flex items-center justify-between px-3 py-2 gap-1 ${awayWins ? "bg-orange-500/10" : ""}`}>
@@ -639,7 +733,7 @@ function BracketNode({ match, isAdmin, onEditScore, onResetScore }) {
           <TeamAvatar name={displayAway} size="sm" />
           <span className={`text-[10px] font-bold truncate ${awayWins ? "text-white" : "text-gray-400"}`}>{displayAway}</span>
         </div>
-        <span className={`text-[11px] font-black font-mono shrink-0 ${awayWins ? "text-orange-400" : (showAwayScore && !match.played ? "text-red-400 animate-pulse" : "text-gray-600")}`}>{showAwayScore ? match.awayScore : "—"}</span>
+        <span className={`text-[11px] font-black font-mono shrink-0 ${awayWins ? "text-orange-400" : "text-gray-600"}`}>{showAwayScore ? match.awayScore : "—"}</span>
       </div>
       {isAdmin && (
         <div className="flex border-t border-gray-800/70">
@@ -656,7 +750,7 @@ function BracketNode({ match, isAdmin, onEditScore, onResetScore }) {
 }
 
 function BracketTab({ resolvedKo, isAdmin, onEditScore, onResetScore, allGroupDone }) {
-  const scrollRef = useRef(null);
+  const scrollRef      = useRef(null);
   const [showSwipeHint, setShowSwipeHint] = useState(true);
   useEffect(() => {
     const el = scrollRef.current;
@@ -739,7 +833,7 @@ function BracketTab({ resolvedKo, isAdmin, onEditScore, onResetScore, allGroupDo
       </div>
       <div className="bg-gray-900/50 border border-gray-800 rounded-2xl p-4">
         <p className="font-black text-white text-xs mb-3 uppercase tracking-wider">🏆 เงินรางวัล</p>
-        {[["🥇 ชนะเลิศ", "20,000 บาท", "text-yellow-300"], ["🥈 รองชนะเลิศ อันดับ 1", "9,000 บาท", "text-gray-300"], ["🥉 รองชนะเลิศ อันดับ 2", "6,000 บาท", "text-orange-400"]].map(([r, p, c]) => (
+        {[["🥇 ชนะเลิศ","20,000 บาท","text-yellow-300"],["🥈 รองชนะเลิศ อันดับ 1","9,000 บาท","text-gray-300"],["🥉 รองชนะเลิศ อันดับ 2","6,000 บาท","text-orange-400"]].map(([r,p,c]) => (
           <div key={r} className="flex justify-between items-center py-1.5 border-b border-gray-800 last:border-0">
             <span className="text-xs text-gray-400">{r}</span>
             <span className={`font-black text-sm ${c}`}>{p}</span>
@@ -750,27 +844,20 @@ function BracketTab({ resolvedKo, isAdmin, onEditScore, onResetScore, allGroupDo
   );
 }
 
-// ─── Match Card (with live indicator) ─────────────────────────────────────────
+// ─── Match Card ───────────────────────────────────────────────────────────────
 function MatchCard({ m, isAdmin, onEditScore, onResetScore, now, delayMinutes }) {
   const displayHome = m.resolvedHome || m.home;
   const displayAway = m.resolvedAway || m.away;
   const hw = m.played && m.homeScore > m.awayScore;
   const aw = m.played && m.awayScore > m.homeScore;
-  const gc = m.group ? GROUP_COLORS[m.group] : null;
+  const gc   = m.group ? GROUP_COLORS[m.group] : null;
   const sched = MATCH_SCHEDULE[m.id] || {};
-
-  // ✅ Logic: แสดงคะแนนถ้ามีค่าคะแนน (แม้จะยังเล่นไม่จบ) หรือถ้าจบเกมแล้ว
-  const showScore = m.played || (m.homeScore !== null && m.homeScore !== undefined);
-  
-  // ตรวจสอบว่าเป็น Live จริงๆ ไหม (เวลายังอยู่ในช่วงแข่ง + ยังไม่จบ)
-  const isActuallyLive = !m.played && isMatchLive(m.id, now, delayMinutes);
-  
-  // ตรวจสอบว่าเป็น Live จากการที่มีคะแนนแต่ยังเล่นไม่จบ
-  const isSyncingLive = !m.played && showScore;
-  
-  const live = isActuallyLive || isSyncingLive;
-  const showTime = getAdjustedTimeLabel(m.id, delayMinutes) || m.time || "";
-  const leftBorder = live ? "border-l-red-500" : gc ? gc.ring : "border-l-gray-700";
+  const showScore       = m.played || (m.homeScore !== null && m.homeScore !== undefined);
+  const isActuallyLive  = !m.played && isMatchLive(m.id, now, delayMinutes);
+  const isSyncingLive   = !m.played && showScore;
+  const live            = isActuallyLive || isSyncingLive;
+  const showTime        = getAdjustedTimeLabel(m.id, delayMinutes) || m.time || "";
+  const leftBorder      = live ? "border-l-red-500" : gc ? gc.ring : "border-l-gray-700";
 
   return (
     <div className={`relative bg-gray-900 border border-gray-800 rounded-2xl overflow-hidden shadow-lg hover:border-gray-700 hover:shadow-xl transition-all duration-200 border-l-4 ${leftBorder} ${live ? "shadow-red-900/20" : ""}`}>
@@ -779,8 +866,6 @@ function MatchCard({ m, isAdmin, onEditScore, onResetScore, now, delayMinutes })
           <span className="text-[9px] font-black text-gray-600 font-mono w-5">#{sched.matchNo || m.id}</span>
           {m.group && gc && <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider border ${gc.badge}`}>กลุ่ม {m.group}</span>}
           {m.shortLabel && !m.group && <span className="px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider border bg-orange-500/20 text-orange-400 border-orange-500/30">{m.shortLabel}</span>}
-
-          {/* ── สถานะแมทช์ ── */}
           {m.played ? (
             <span className="flex items-center gap-1 text-[9px] text-emerald-400 font-bold">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />จบแล้ว
@@ -796,17 +881,11 @@ function MatchCard({ m, isAdmin, onEditScore, onResetScore, now, delayMinutes })
         <div className="flex items-center gap-1.5 text-[9px] font-mono">
           {sched.dateLabel && <span className="text-gray-500">{sched.dateLabel}</span>}
           {showTime && (
-            <span className={`px-2 py-0.5 rounded font-bold ${
-              live
-                ? "bg-red-500/20 text-red-400 border border-red-500/40"
-                : gc ? gc.badge : "bg-gray-800 text-gray-300 border border-gray-700"
-            }`}>
+            <span className={`px-2 py-0.5 rounded font-bold ${live ? "bg-red-500/20 text-red-400 border border-red-500/40" : gc ? gc.badge : "bg-gray-800 text-gray-300 border border-gray-700"}`}>
               {showTime}
             </span>
           )}
-          {delayMinutes > 0 && !m.played && (
-            <span className="text-yellow-500/70 font-bold">+{delayMinutes}น.</span>
-          )}
+          {delayMinutes > 0 && !m.played && <span className="text-yellow-500/70 font-bold">+{delayMinutes}น.</span>}
         </div>
       </div>
       <div className="flex items-center gap-2 px-3 py-3">
@@ -818,28 +897,24 @@ function MatchCard({ m, isAdmin, onEditScore, onResetScore, now, delayMinutes })
           </div>
         </div>
         <div className="flex flex-col items-center shrink-0 min-w-[72px]">
-          {/* ✅ เปลี่ยนเงื่อนไขตรงนี้ครับ เพื่อโชว์คะแนนแบบ Real-time */}
           {showScore ? (
             <div className="flex flex-col items-center">
               <div className="flex items-center gap-1 tabular-nums">
-                <span className={`text-2xl font-black ${live ? "text-red-400" : (hw ? "text-white" : "text-gray-600")}`}>{m.homeScore ?? 0}</span>
+                <span className={`text-2xl font-black ${live ? "text-red-400" : hw ? "text-white" : "text-gray-600"}`}>{m.homeScore ?? 0}</span>
                 <span className="text-gray-700 text-base px-0.5">:</span>
-                <span className={`text-2xl font-black ${live ? "text-red-400" : (aw ? "text-white" : "text-gray-600")}`}>{m.awayScore ?? 0}</span>
+                <span className={`text-2xl font-black ${live ? "text-red-400" : aw ? "text-white" : "text-gray-600"}`}>{m.awayScore ?? 0}</span>
               </div>
-              {live && (
-                <span className="text-[8px] text-red-600 font-bold mt-1 tracking-widest animate-pulse">● LIVE UPDATE</span>
-              )}
+              {live && <span className="text-[8px] text-red-600 font-bold mt-1 tracking-widest animate-pulse">● LIVE</span>}
             </div>
           ) : (
             <span className={`text-lg font-black tracking-widest ${live ? "text-red-500 animate-pulse" : "text-gray-800"}`}>
               {live ? "LIVE" : "VS"}
             </span>
           )}
-          
           {isAdmin && (
             <div className="flex gap-2 mt-0.5">
               <button onClick={() => onEditScore({ ...m, resolvedHome: displayHome, resolvedAway: displayAway })} className="text-[9px] text-orange-400 hover:text-orange-300 font-bold transition-colors">
-                {m.played ? "✏️" : live ? "📝 บันทึก" : "+ Score"}
+                {m.played ? "✏️" : live ? "📝" : "+ Score"}
               </button>
               {m.played && (
                 <button onClick={() => onResetScore({ ...m, resolvedHome: displayHome, resolvedAway: displayAway })} className="text-[9px] text-rose-500 hover:text-rose-400 font-bold transition-colors">✕</button>
@@ -861,9 +936,9 @@ function MatchCard({ m, isAdmin, onEditScore, onResetScore, now, delayMinutes })
 
 // ─── Schedule Tab ─────────────────────────────────────────────────────────────
 function ScheduleTab({ matches, isAdmin, onEditScore, onResetScore, now, delayMinutes }) {
-  const [filterGroup, setFilterGroup] = useState("all");
+  const [filterGroup,  setFilterGroup]  = useState("all");
   const [filterStatus, setFilterStatus] = useState("all");
-  const [viewMode, setViewMode] = useState("date");
+  const [viewMode,     setViewMode]     = useState("date");
 
   const enriched = matches.map(m => ({ ...m, ...enrichMatch(m, delayMinutes) })).sort((a, b) => (a.matchNo || 999) - (b.matchNo || 999));
   const groupFilters = [
@@ -877,12 +952,12 @@ function ScheduleTab({ matches, isAdmin, onEditScore, onResetScore, now, delayMi
     return gOk && sOk;
   });
 
-  const liveCount = enriched.filter(m => !m.played && (isMatchLive(m.id, now, delayMinutes) || (m.homeScore !== null && m.homeScore !== undefined))).length;
+  const liveCount    = enriched.filter(m => !m.played && (isMatchLive(m.id, now, delayMinutes) || (m.homeScore !== null && m.homeScore !== undefined))).length;
   const totalPlayed  = enriched.filter(m => m.played).length;
   const totalMatches = enriched.length;
 
   const byDate = filtered.reduce((acc, m) => {
-    const key = m.schedDate || m.date || "TBD";
+    const key   = m.schedDate || m.date || "TBD";
     const label = m.dateLabel || key;
     if (!acc[key]) acc[key] = { label, matches: [] };
     acc[key].matches.push(m);
@@ -901,11 +976,9 @@ function ScheduleTab({ matches, isAdmin, onEditScore, onResetScore, now, delayMi
     <div className="space-y-5">
       <div className="grid grid-cols-4 gap-2 text-center">
         {[
-          { label: "ทั้งหมด", value: totalMatches,                 color: "text-white" },
-          { label: "จบแล้ว",  value: totalPlayed,                  color: "text-emerald-400" },
-          { label: liveCount > 0 ? "กำลังแข่ง" : "รอแข่ง",
-            value: liveCount > 0 ? liveCount : totalMatches - totalPlayed,
-            color: liveCount > 0 ? "text-red-400" : "text-orange-400" },
+          { label: "ทั้งหมด", value: totalMatches, color: "text-white" },
+          { label: "จบแล้ว",  value: totalPlayed,  color: "text-emerald-400" },
+          { label: liveCount > 0 ? "กำลังแข่ง" : "รอแข่ง", value: liveCount > 0 ? liveCount : totalMatches - totalPlayed, color: liveCount > 0 ? "text-red-400" : "text-orange-400" },
           { label: "คืบหน้า", value: `${Math.round((totalPlayed / totalMatches) * 100)}%`, color: "text-white" },
         ].map(({ label, value, color }) => (
           <div key={label} className="bg-gray-900/60 border border-gray-800 rounded-xl py-2.5 hover:border-gray-700 transition-colors">
@@ -916,7 +989,7 @@ function ScheduleTab({ matches, isAdmin, onEditScore, onResetScore, now, delayMi
       </div>
 
       {liveCount > 0 && (
-        <div className="flex items-center gap-3 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30 ">
+        <div className="flex items-center gap-3 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30">
           <span className="w-2 h-2 rounded-full bg-red-500 shadow-[0_0_8px_#ef4444]" />
           <span className="text-xs font-black text-red-400 uppercase tracking-widest">⚡ กำลังแข่ง / อัปเดตสด</span>
         </div>
@@ -942,11 +1015,7 @@ function ScheduleTab({ matches, isAdmin, onEditScore, onResetScore, now, delayMi
             const isActive = filterGroup === f.id;
             return (
               <button key={f.id} onClick={() => setFilterGroup(f.id)}
-                className={`px-3 py-1.5 rounded-full text-[10px] font-black uppercase tracking-wider border whitespace-nowrap transition-all flex-shrink-0 ${
-                  isActive
-                    ? gc ? gc.badge : "bg-orange-500/20 text-orange-400 border-orange-500/30"
-                    : "bg-gray-900 text-gray-600 border-gray-800 hover:border-gray-600 hover:text-gray-400"
-                }`}>
+                className={`px-3 py-1.5 rounded-full text-[10px] font-black uppercase tracking-wider border whitespace-nowrap transition-all flex-shrink-0 ${isActive ? (gc ? gc.badge : "bg-orange-500/20 text-orange-400 border-orange-500/30") : "bg-gray-900 text-gray-600 border-gray-800 hover:border-gray-600 hover:text-gray-400"}`}>
                 {f.label}
               </button>
             );
@@ -954,7 +1023,7 @@ function ScheduleTab({ matches, isAdmin, onEditScore, onResetScore, now, delayMi
         </div>
         <div className="flex gap-2 items-center">
           <div className="flex gap-1.5 flex-1">
-            {[["all","ทั้งหมด","text-white"], ["played","จบแล้ว","text-emerald-400"], ["pending","รอแข่ง","text-orange-400"]].map(([v,l,tc]) => (
+            {[["all","ทั้งหมด","text-white"],["played","จบแล้ว","text-emerald-400"],["pending","รอแข่ง","text-orange-400"]].map(([v,l,tc]) => (
               <button key={v} onClick={() => setFilterStatus(v)}
                 className={`flex-1 py-1.5 text-[10px] font-bold rounded-lg border transition-all ${filterStatus === v ? `bg-gray-800 ${tc} border-gray-700` : "border-transparent text-gray-600 hover:text-gray-400"}`}>
                 {l}
@@ -962,7 +1031,7 @@ function ScheduleTab({ matches, isAdmin, onEditScore, onResetScore, now, delayMi
             ))}
           </div>
           <div className="flex bg-gray-900 border border-gray-800 rounded-lg overflow-hidden shrink-0">
-            <button onClick={() => setViewMode("date")} className={`px-2.5 py-1.5 text-[10px] font-bold transition-colors ${viewMode === "date" ? "bg-gray-700 text-white" : "text-gray-600"}`}>📅</button>
+            <button onClick={() => setViewMode("date")}  className={`px-2.5 py-1.5 text-[10px] font-bold transition-colors ${viewMode === "date"  ? "bg-gray-700 text-white" : "text-gray-600"}`}>📅</button>
             <button onClick={() => setViewMode("group")} className={`px-2.5 py-1.5 text-[10px] font-bold transition-colors ${viewMode === "group" ? "bg-gray-700 text-white" : "text-gray-600"}`}>🏷</button>
           </div>
         </div>
@@ -974,16 +1043,11 @@ function ScheduleTab({ matches, isAdmin, onEditScore, onResetScore, now, delayMi
         const { label, matches: dayMatches } = byDate[dk];
         const dayDone    = dayMatches.every(m => m.played);
         const dayOngoing = !dayDone && dayMatches.some(m => m.played);
-        const dayLive = dayMatches.some(m => !m.played && (isMatchLive(m.id, now, delayMinutes) || (m.homeScore !== null && m.homeScore !== undefined)));
+        const dayLive    = dayMatches.some(m => !m.played && (isMatchLive(m.id, now, delayMinutes) || (m.homeScore !== null && m.homeScore !== undefined)));
         return (
           <div key={dk} className="space-y-2">
             <div className="flex items-center gap-3 sticky top-[57px] z-20 bg-[#050505]/95 backdrop-blur py-2">
-              <div className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-black ${
-                dayLive    ? "bg-red-500/10 border-red-500/30 text-red-400 animate-pulse"
-                : dayDone  ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400"
-                : dayOngoing ? "bg-orange-500/10 border-orange-500/20 text-orange-400"
-                : "bg-gray-900 border-gray-800 text-gray-400"
-              }`}>
+              <div className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-black ${dayLive ? "bg-red-500/10 border-red-500/30 text-red-400 animate-pulse" : dayDone ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400" : dayOngoing ? "bg-orange-500/10 border-orange-500/20 text-orange-400" : "bg-gray-900 border-gray-800 text-gray-400"}`}>
                 {dayLive ? "⚡" : "📅"} {label}
                 {dayDone && <span className="text-[9px]">✓ จบแล้ว</span>}
                 {dayLive && <span className="text-[9px]">LIVE</span>}
@@ -1032,7 +1096,7 @@ function StandingsTab({ standings }) {
               <div className="flex items-center gap-3">
                 <div className={`w-10 h-10 rounded-xl ${gc.icon} flex items-center justify-center text-xl font-black text-white shadow-lg`}>{group}</div>
                 <div>
-                  <h3 className={`font-black text-sm uppercase tracking-widest ${gc.dot.replace('bg-','text-')}`}>Group {group}</h3>
+                  <h3 className={`font-black text-sm uppercase tracking-widest ${gc.dot.replace("bg-","text-")}`}>Group {group}</h3>
                   <p className="text-[10px] text-gray-500">อันดับ 1-2 ผ่านรอบ</p>
                 </div>
               </div>
@@ -1065,7 +1129,7 @@ function StandingsTab({ standings }) {
                             <TeamAvatar name={t.team} size="md" />
                             <div>
                               <div className={`text-sm font-bold leading-tight ${qualified ? "text-white" : "text-gray-400"}`}>{t.team}</div>
-                              {qualified && <span className={`text-[8px] font-black uppercase tracking-wide ${gc.dot.replace('bg-','text-')}`}>Qualified ✓</span>}
+                              {qualified && <span className={`text-[8px] font-black uppercase tracking-wide ${gc.dot.replace("bg-","text-")}`}>Qualified ✓</span>}
                             </div>
                           </div>
                         </td>
@@ -1078,7 +1142,7 @@ function StandingsTab({ standings }) {
                           </span>
                         </td>
                         <td className="px-4 py-4 text-center">
-                          <span className={`text-xl font-black tabular-nums font-mono ${qualified ? gc.dot.replace('bg-','text-') : "text-gray-600"}`}>{t.pts}</span>
+                          <span className={`text-xl font-black tabular-nums font-mono ${qualified ? gc.dot.replace("bg-","text-") : "text-gray-600"}`}>{t.pts}</span>
                         </td>
                       </tr>
                     );
@@ -1095,31 +1159,26 @@ function StandingsTab({ standings }) {
 
 // ─── Main App ─────────────────────────────────────────────────────────────────
 export default function App() {
-  const [tab, setTab] = useState("standings");
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [appData, setAppData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [lastSyncTime, setLastSyncTime] = useState(null);
-  const [showAdminLogin, setShowAdminLogin] = useState(false);
-  const [showResetAll, setShowResetAll] = useState(false);
-  const [scoreModal, setScoreModal] = useState(null);
-  const [resetModal, setResetModal] = useState(null);
-  const [toast, setToast] = useState(null);
+  const [tab,            setTab]           = useState("standings");
+  const [isAdmin,        setIsAdmin]       = useState(false);
+  const [appData,        setAppData]       = useState(null);
+  const [loading,        setLoading]       = useState(true);
+  const [lastSyncTime,   setLastSyncTime]  = useState(null);
+  const [showAdminLogin, setShowAdminLogin]= useState(false);
+  const [showResetAll,   setShowResetAll]  = useState(false);
+  const [scoreModal,     setScoreModal]    = useState(null);
+  const [resetModal,     setResetModal]    = useState(null);
+  const [toast,          setToast]         = useState(null);
 
-  const now = useNow(30000);
-
+  const now       = useNow(30000);
   const switchTab = (newTab) => { if (newTab !== tab) setTab(newTab); };
 
   useEffect(() => {
     const dataRef = ref(db, "tournament_data");
-    const unsub = onValue(dataRef, (snapshot) => {
+    const unsub   = onValue(dataRef, (snapshot) => {
       const data = snapshot.val();
-      if (data) {
-        setAppData(data);
-        setLastSyncTime(Date.now());
-      } else {
-        set(dataRef, { teams: DEFAULT_TEAMS, groupMatches: generateGroupMatches(DEFAULT_TEAMS), koMatches: KO_TEMPLATE, delayMinutes: 0 });
-      }
+      if (data) { setAppData(data); setLastSyncTime(Date.now()); }
+      else set(dataRef, { teams: DEFAULT_TEAMS, groupMatches: generateGroupMatches(DEFAULT_TEAMS), koMatches: KO_TEMPLATE, delayMinutes: 0 });
       setLoading(false);
     });
     return () => unsub();
@@ -1134,25 +1193,25 @@ export default function App() {
 
   const handleSaveScore = (id, h, a, date, time) => {
     const isGroup = id < 100;
-    const path = isGroup ? "groupMatches" : "koMatches";
-    const idx = appData[path].findIndex(m => m.id === id);
+    const path    = isGroup ? "groupMatches" : "koMatches";
+    const idx     = appData[path].findIndex(m => m.id === id);
     const updates = {};
     updates[`tournament_data/${path}/${idx}/homeScore`] = h;
     updates[`tournament_data/${path}/${idx}/awayScore`] = a;
-    updates[`tournament_data/${path}/${idx}/played`] = true;
-    updates[`tournament_data/${path}/${idx}/date`] = date;
-    updates[`tournament_data/${path}/${idx}/time`] = time;
+    updates[`tournament_data/${path}/${idx}/played`]    = true;
+    updates[`tournament_data/${path}/${idx}/date`]      = date;
+    updates[`tournament_data/${path}/${idx}/time`]      = time;
     update(ref(db), updates).then(() => setToast({ message: "✅ บันทึกผลแล้ว", type: "success" }));
   };
 
   const handleResetMatch = (id) => {
     const isGroup = id < 100;
-    const path = isGroup ? "groupMatches" : "koMatches";
-    const idx = appData[path].findIndex(m => m.id === id);
+    const path    = isGroup ? "groupMatches" : "koMatches";
+    const idx     = appData[path].findIndex(m => m.id === id);
     const updates = {};
     updates[`tournament_data/${path}/${idx}/homeScore`] = null;
     updates[`tournament_data/${path}/${idx}/awayScore`] = null;
-    updates[`tournament_data/${path}/${idx}/played`] = false;
+    updates[`tournament_data/${path}/${idx}/played`]    = false;
     update(ref(db), updates).then(() => setToast({ message: "🗑️ Reset แมทช์แล้ว", type: "info" }));
   };
 
@@ -1190,11 +1249,10 @@ export default function App() {
   const { teams, groupMatches, koMatches } = appData;
   const standings = computeStandings(teams, groupMatches);
   const { resolved: resolvedKo, allGroupDone } = resolveKoMatches(koMatches, standings, groupMatches);
-  const allMatches = [...groupMatches, ...resolvedKo];
-  const progress = Math.round((allMatches.filter(m => m.played).length / (allMatches.length || 1)) * 100);
-  
-  // นับ Live Match เพิ่มเติมกรณีที่มีการ Auto-Sync
+  const allMatches   = [...groupMatches, ...resolvedKo];
+  const progress     = Math.round((allMatches.filter(m => m.played).length / (allMatches.length || 1)) * 100);
   const liveMatchCount = allMatches.filter(m => !m.played && (isMatchLive(m.id, now, delayMinutes) || (m.homeScore !== null && m.homeScore !== undefined))).length;
+
   return (
     <div className="min-h-screen bg-[#050505] text-white font-sans pb-24">
       <style>{`
@@ -1243,7 +1301,9 @@ export default function App() {
               <p className="text-[9px] text-gray-500 uppercase">Group Stage</p>
             </div>
             <div className={`rounded-xl py-2 transition-colors ${allGroupDone ? "bg-orange-500/10 border border-orange-500/20" : "bg-gray-800/50"}`}>
-              <p className={`text-xs font-black ${allGroupDone ? "text-orange-400" : "text-white"}`}>{allGroupDone ? "✅ DONE" : `${Math.round((groupMatches.filter(m => m.played).length / groupMatches.length) * 100)}%`}</p>
+              <p className={`text-xs font-black ${allGroupDone ? "text-orange-400" : "text-white"}`}>
+                {allGroupDone ? "✅ DONE" : `${Math.round((groupMatches.filter(m => m.played).length / groupMatches.length) * 100)}%`}
+              </p>
               <p className="text-[9px] text-gray-500 uppercase">Qualification</p>
             </div>
           </div>
@@ -1288,15 +1348,9 @@ export default function App() {
       </div>
 
       <main className="relative z-10 max-w-2xl mx-auto px-4 min-h-[50vh]">
-        <AnimatedTab active={tab === "standings"}>
-          <StandingsTab standings={standings} />
-        </AnimatedTab>
-        <AnimatedTab active={tab === "schedule"}>
-          <ScheduleTab matches={allMatches} isAdmin={isAdmin} onEditScore={setScoreModal} onResetScore={setResetModal} now={now} delayMinutes={delayMinutes} />
-        </AnimatedTab>
-        <AnimatedTab active={tab === "bracket"}>
-          <BracketTab resolvedKo={resolvedKo} isAdmin={isAdmin} onEditScore={setScoreModal} onResetScore={setResetModal} allGroupDone={allGroupDone} />
-        </AnimatedTab>
+        <AnimatedTab active={tab === "standings"}><StandingsTab standings={standings} /></AnimatedTab>
+        <AnimatedTab active={tab === "schedule"}><ScheduleTab matches={allMatches} isAdmin={isAdmin} onEditScore={setScoreModal} onResetScore={setResetModal} now={now} delayMinutes={delayMinutes} /></AnimatedTab>
+        <AnimatedTab active={tab === "bracket"}><BracketTab resolvedKo={resolvedKo} isAdmin={isAdmin} onEditScore={setScoreModal} onResetScore={setResetModal} allGroupDone={allGroupDone} /></AnimatedTab>
       </main>
 
       <footer className="relative z-10 text-center py-10">

@@ -177,7 +177,7 @@ function resolveKoMatches(koMatches, standings, groupMatches) {
   const resolved = [];
   for (const m of koMatches) {
     let rHome = m.home, rAway = m.away;
-    if (hasStandings) {
+    if (hasStandings && allGroupDone) {
       if (/^[1-4][A-D]$/.test(m.home)) rHome = getFromStandings(m.home);
       if (/^[1-4][A-D]$/.test(m.away)) rAway = getFromStandings(m.away);
       if (m.home.includes("-")) rHome = getKoWinnerOrLoser(m.home, resolved);
